@@ -1,0 +1,461 @@
+
+#include <Arduino.h>
+
+// =====================================
+// Motor pins
+// =====================================
+
+#define ENA 13
+#define IN1 12
+#define IN2 14
+
+#define ENB 25
+#define IN3 27
+#define IN4 26
+
+// =====================================
+// Encoder pins
+// =====================================
+
+#define LEFT_ENCODER_PIN  33
+#define RIGHT_ENCODER_PIN 34
+
+// =====================================
+// PWM configuration
+// =====================================
+
+#define PWM_CHANNEL_LEFT  0
+#define PWM_CHANNEL_RIGHT 1
+
+#define PWM_FREQ 1000
+#define PWM_RESOLUTION 8
+
+// =====================================
+// Encoder configuration
+// =====================================
+
+#define ENCODER_PPR 20
+
+#define HIGH_THRESHOLD 2000
+#define LOW_THRESHOLD  1000
+
+#define SAMPLE_INTERVAL_US 1000
+
+#define PERIOD_AVERAGE_COUNT 4
+
+#define PULSE_TIMEOUT_US 300000UL
+
+// =====================================
+// PI Controller configuration
+// =====================================
+
+#define TARGET_RPM 58.0
+
+#define BASE_PWM 150
+
+#define KP 1.5
+#define KI 0.8
+
+#define CONTROL_INTERVAL_MS 100
+
+#define INTEGRAL_LIMIT 60.0
+
+// =====================================
+// Encoder data
+// =====================================
+
+struct EncoderData {
+
+  unsigned long periods[PERIOD_AVERAGE_COUNT];
+
+  int periodIndex = 0;
+  int validPeriods = 0;
+
+  unsigned long lastPulseTime = 0;
+
+  unsigned long totalPulses = 0;
+
+  bool state = false;
+
+  float rpm = 0;
+};
+
+// =====================================
+// PI controller data
+// =====================================
+
+struct PIController {
+
+  float integral = 0;
+
+  int output = BASE_PWM;
+};
+
+// =====================================
+// Global objects
+// =====================================
+
+EncoderData leftEncoder;
+EncoderData rightEncoder;
+
+PIController leftPI;
+PIController rightPI;
+
+// =====================================
+// Timing variables
+// =====================================
+
+unsigned long lastSampleTime = 0;
+unsigned long lastControlTime = 0;
+unsigned long lastPrintTime = 0;
+
+// =====================================
+// Helper functions
+// =====================================
+
+int constrainPWM(float value) {
+
+  if (value > 255) return 255;
+  if (value < 0) return 0;
+
+  return (int)(value + 0.5);
+}
+
+
+// =====================================
+// Encoder update
+// =====================================
+
+void updateEncoder(
+  EncoderData &encoder,
+  int pin,
+  unsigned long now
+) {
+
+  int adcValue = analogRead(pin);
+
+  // Detect rising edge using hysteresis
+
+  if (!encoder.state && adcValue >= HIGH_THRESHOLD) {
+
+    encoder.state = true;
+
+    if (encoder.lastPulseTime != 0) {
+
+      unsigned long period =
+        now - encoder.lastPulseTime;
+
+      encoder.periods[encoder.periodIndex] = period;
+
+      encoder.periodIndex++;
+
+      if (encoder.periodIndex >= PERIOD_AVERAGE_COUNT) {
+        encoder.periodIndex = 0;
+      }
+
+      if (encoder.validPeriods < PERIOD_AVERAGE_COUNT) {
+        encoder.validPeriods++;
+      }
+    }
+
+    encoder.lastPulseTime = now;
+
+    encoder.totalPulses++;
+  }
+
+  // Detect falling edge
+
+  if (encoder.state && adcValue <= LOW_THRESHOLD) {
+
+    encoder.state = false;
+  }
+
+  // Calculate RPM
+
+  if (encoder.validPeriods > 0) {
+
+    unsigned long periodSum = 0;
+
+    for (int i = 0; i < encoder.validPeriods; i++) {
+      periodSum += encoder.periods[i];
+    }
+
+    float averagePeriod =
+      (float)periodSum / encoder.validPeriods;
+
+    if (averagePeriod > 0) {
+
+      encoder.rpm =
+        60000000.0 /
+        (ENCODER_PPR * averagePeriod);
+    }
+  }
+
+  // Pulse timeout
+
+  if (
+    encoder.lastPulseTime == 0 ||
+    now - encoder.lastPulseTime > PULSE_TIMEOUT_US
+  ) {
+
+    encoder.rpm = 0;
+  }
+}
+
+
+// =====================================
+// Encoder readiness
+// =====================================
+
+bool encoderReady(
+  EncoderData &encoder,
+  unsigned long now
+) {
+
+  return (
+    encoder.validPeriods >= PERIOD_AVERAGE_COUNT &&
+    encoder.lastPulseTime != 0 &&
+    now - encoder.lastPulseTime <= PULSE_TIMEOUT_US
+  );
+}
+
+
+// =====================================
+// PI controller
+// =====================================
+
+void updatePI(
+  EncoderData &encoder,
+  PIController &controller,
+  unsigned long now
+) {
+
+  // Wait until enough valid encoder periods are available
+
+  if (!encoderReady(encoder, now)) {
+    return;
+  }
+
+  float error = TARGET_RPM - encoder.rpm;
+
+  float dt = CONTROL_INTERVAL_MS / 1000.0;
+
+  // Candidate integral
+
+  float newIntegral =
+    controller.integral + KI * error * dt;
+
+  // Integral limiting
+
+  if (newIntegral > INTEGRAL_LIMIT) {
+    newIntegral = INTEGRAL_LIMIT;
+  }
+
+  if (newIntegral < -INTEGRAL_LIMIT) {
+    newIntegral = -INTEGRAL_LIMIT;
+  }
+
+  // Candidate output
+
+  float candidateOutput =
+    BASE_PWM + KP * error + newIntegral;
+
+  // Anti-windup:
+  // Do not integrate further into output saturation
+
+  if (
+    (candidateOutput <= 255 && candidateOutput >= 0) ||
+    (candidateOutput > 255 && error < 0) ||
+    (candidateOutput < 0 && error > 0)
+  ) {
+
+    controller.integral = newIntegral;
+  }
+
+  // Final PI output
+
+  float output =
+    BASE_PWM +
+    KP * error +
+    controller.integral;
+
+  controller.output = constrainPWM(output);
+}
+
+
+// =====================================
+// Motor control
+// =====================================
+
+void setMotorPWM() {
+
+  ledcWrite(
+    PWM_CHANNEL_LEFT,
+    leftPI.output
+  );
+
+  ledcWrite(
+    PWM_CHANNEL_RIGHT,
+    rightPI.output
+  );
+}
+
+
+// =====================================
+// Setup
+// =====================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  // Motor direction
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+  // Encoder pins
+
+  pinMode(LEFT_ENCODER_PIN, INPUT);
+  pinMode(RIGHT_ENCODER_PIN, INPUT);
+
+  analogReadResolution(12);
+
+  analogSetPinAttenuation(
+    LEFT_ENCODER_PIN,
+    ADC_11db
+  );
+
+  analogSetPinAttenuation(
+    RIGHT_ENCODER_PIN,
+    ADC_11db
+  );
+
+  // PWM setup
+
+  ledcSetup(PWM_CHANNEL_LEFT, PWM_FREQ, PWM_RESOLUTION);
+  ledcSetup(PWM_CHANNEL_RIGHT, PWM_FREQ, PWM_RESOLUTION);
+
+  ledcAttachPin(ENA, PWM_CHANNEL_LEFT);
+  ledcAttachPin(ENB, PWM_CHANNEL_RIGHT);
+
+  // Initial PWM
+
+  leftPI.output = BASE_PWM;
+  rightPI.output = BASE_PWM;
+
+  setMotorPWM();
+
+  unsigned long now = micros();
+
+  lastSampleTime = now;
+  lastControlTime = millis();
+  lastPrintTime = millis();
+
+  Serial.println();
+  Serial.println("DUAL MOTOR PI SPEED CONTROL");
+  Serial.println("---------------------------");
+
+  Serial.print("Target RPM: ");
+  Serial.println(TARGET_RPM);
+
+  Serial.print("Base PWM: ");
+  Serial.println(BASE_PWM);
+
+  Serial.println("Waiting for encoder measurements...");
+}
+
+
+// =====================================
+// Main loop
+// =====================================
+
+void loop() {
+
+  unsigned long nowUs = micros();
+
+  // ---------------------------------
+  // 1. Encoder sampling: 1 ms
+  // ---------------------------------
+
+  if (nowUs - lastSampleTime >= SAMPLE_INTERVAL_US) {
+
+    lastSampleTime = nowUs;
+
+    updateEncoder(
+      leftEncoder,
+      LEFT_ENCODER_PIN,
+      nowUs
+    );
+
+    updateEncoder(
+      rightEncoder,
+      RIGHT_ENCODER_PIN,
+      nowUs
+    );
+  }
+
+  unsigned long nowMs = millis();
+
+  // ---------------------------------
+  // 2. PI control: every 100 ms
+  // ---------------------------------
+
+  if (nowMs - lastControlTime >= CONTROL_INTERVAL_MS) {
+
+    lastControlTime = nowMs;
+
+    updatePI(
+      leftEncoder,
+      leftPI,
+      nowUs
+    );
+
+    updatePI(
+      rightEncoder,
+      rightPI,
+      nowUs
+    );
+
+    setMotorPWM();
+  }
+
+  // ---------------------------------
+  // 3. Serial reporting: every 200 ms
+  // ---------------------------------
+
+  if (nowMs - lastPrintTime >= 200) {
+
+    lastPrintTime = nowMs;
+
+    Serial.print("Target: ");
+    Serial.print(TARGET_RPM, 1);
+
+    Serial.print(" | Left RPM: ");
+    Serial.print(leftEncoder.rpm, 2);
+
+    Serial.print(" | Right RPM: ");
+    Serial.print(rightEncoder.rpm, 2);
+
+    Serial.print(" | Left PWM: ");
+    Serial.print(leftPI.output);
+
+    Serial.print(" | Right PWM: ");
+    Serial.print(rightPI.output);
+
+    Serial.print(" | L pulses: ");
+    Serial.print(leftEncoder.totalPulses);
+
+    Serial.print(" | R pulses: ");
+    Serial.println(rightEncoder.totalPulses);
+  }
+}

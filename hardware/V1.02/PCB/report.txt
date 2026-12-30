@@ -1,0 +1,7 @@
+Info: Output directory '/home/rbizeh/Desktop/PCB' created.
+Plotted to '/home/rbizeh/Desktop/PCB/untitled-F_Cu.gtl'.
+Plotted to '/home/rbizeh/Desktop/PCB/untitled-F_Silkscreen.gto'.
+Plotted to '/home/rbizeh/Desktop/PCB/untitled-Edge_Cuts.gm1'.
+Created Gerber job file '/home/rbizeh/Desktop/PCB/untitled-job.gbrjob'.
+Info: Done.
+Info: Done.

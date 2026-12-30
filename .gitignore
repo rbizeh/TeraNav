@@ -1,0 +1,23 @@
+# PlatformIO
+.pio/
+
+# IDE
+.vscode/
+.idea/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# KiCad temporary files
+*.kicad_prl
+*.lck
+*-cache
+
+# General temporary files
+.DS_Store
+*.log
+*.tmp
+*.bak
