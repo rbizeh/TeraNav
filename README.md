@@ -1,8 +1,8 @@
-# TeraNave
+# TeraNav
 
 **A Modular Four-Wheel Mobile Robot Development Project**
 
-TeraNave is an engineering project focused on the design, development, and control of a four-wheel mobile robot. The project combines embedded systems, electronics, sensor integration, motion control, and robotics software.
+TeraNav is an engineering project focused on the design, development, and control of a four-wheel mobile robot. The project combines embedded systems, electronics, sensor integration, motion control, and robotics software.
 
 ## Project Status
 
@@ -25,7 +25,7 @@ The firmware architecture and control algorithms are under development.
 ## Repository Structure
 
 ```text
-TeraNave/
+TeraNav/
 ├── data/
 │   └── raw/
 │       ├── IMU/
